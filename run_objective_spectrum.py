@@ -85,7 +85,20 @@ NEW_SCENES = [
 ]
 
 # 已有数据的BB%
-KNOWN_BB    = {"Makespan": 0.6, "Weighted FT": 73.4}
+# 诚实性修正记录：Makespan这一行此前硬编码为0.6，是WGS主表被
+# _simulate_response静默替换bug污染前的旧数字；经过278条记录的重新
+# 验证和合并，主表这320条distributional数据的真实Beats-Best率是1.2%
+# (4/320)，这里同步更新，不再是过期的硬编码值。
+KNOWN_BB    = {"Makespan": 1.2, "Weighted FT": 73.4, "Energy Makespan": 0.0}
+# Energy Makespan=0.0来源说明：这不是待跑占位符，是经过完整修复流程
+# 后真实验证过的因果验证结果（--mode causal_speedscale产出，见
+# results/causal_speedscale_stats.json：control_bb_pct=0.0,
+# treatment_bb_pct=0.0, delta_pp=0.0, mann_whitney_p=1.0, n=40+40）。
+# 此前这个目标先后暴露过三层bug（写死的固定能耗系数模型本身跟调度
+# 顺序无关、归一化机制的参照基线选取有缺陷、修复归一化时又引入了
+# 跟_evaluate_code()的尺度不一致问题），全部修复并交叉验证后，这次
+# 的0.0%是真实的、可信的负面结果：即使显式把缺失的speed_tier算子
+# 提示喂给LLM，也没有帮助它找到超越最强静态基线的新规则。
 KNOWN_ALPHA = {"Makespan": 1.00, "Weighted FT": 0.80}
 
 SEEDS       = [0, 1, 2, 3, 4, 5, 6, 7]
@@ -612,7 +625,8 @@ def run_analyze():
         {"name":"Weighted FT",         "alpha":0.80, "bb":KNOWN_BB["Weighted FT"], "n":"existing (64)"},
         {"name":"Weighted Tardiness",  "alpha":0.50, "bb":None, "n":"pending"},
         {"name":"Fairness Throughput", "alpha":0.20, "bb":None, "n":"pending"},
-        {"name":"Energy Makespan",     "alpha":0.05, "bb":None, "n":"pending"},
+        {"name":"Energy Makespan",     "alpha":0.05, "bb":KNOWN_BB["Energy Makespan"],
+         "n":"causal-verified (40+40)"},
     ]
     for obj in all_obj:
         if obj["bb"] is not None: continue
@@ -803,14 +817,29 @@ def make_prob_with_objective(base_scene, objective, n_instances=N_INSTANCES, n_t
 
 
 def run_spectrum_v2():
-    """V2实验：S1_runtime_shift场景 x 3种新目标函数"""
+    """V2实验：S1_runtime_shift场景 x 3种新目标函数
+
+    诚实性修正记录：此前bl_before/bl_after/best_static直接调用
+    prob.evaluate()，拿到的是未经_evaluate_code()还原的原始归一化
+    fitness值（量级通常很小，比如0.05），但传给_run_enhanced_evo_search
+    之后，它内部扫描基线用的是adapter._evaluate_code()（还原后的真实
+    数值，量级通常是几十到上百）。这导致best_fixed_ms的起始值
+    (=degraded_ms)用的是错误的小量级数值，只要这个小数值恰好落在
+    <=1e-6附近，就会触发提前退出、错误地记录成llm_calls=0——这跟本次
+    审计里speedscale能耗实验最初的bug是同一类问题，只是这个函数
+    (run_spectrum_v2)当时没有被同步修复。现在改为全程统一通过
+    adapter._evaluate_code()计算，注意这里的方向约定是"fitness越大
+    越好"（跟speedscale那边"能耗越小越好"相反，不能混用比较方向）。
+    """
     from run_poms_experiments import _run_enhanced_evo_search
+    from laosa import LLMAlgorithmAdapter
+    adapter = LLMAlgorithmAdapter(use_real_api=True)
     baselines = get_baselines()
     results   = load_results(OUTPUT_FILE_V2)
     done      = {r["run_id"] for r in results}
 
     total = len(NEW_SCENES_V2) * len(SEEDS) * len(baselines)
-    print(f"实验A-V2：{total} trials  "
+    print(f"实验A-V2（已修复归一化+尺度不一致bug）：{total} trials  "
           f"(3目标 x {len(SEEDS)} seeds x {len(baselines)} baselines)")
     print("基础场景：S1_runtime_shift（退化量75-346%，已验证）\n")
 
@@ -831,8 +860,8 @@ def run_spectrum_v2():
                     prob_after  = make_prob_with_objective(
                         sc["base_scene"], sc["objective"], N_INSTANCES, N_TASKS)
 
-                    bl_before = prob_before.evaluate(bl_code)
-                    bl_after  = prob_after.evaluate(bl_code)
+                    bl_before = adapter._evaluate_code(bl_code, prob_before)
+                    bl_after  = adapter._evaluate_code(bl_code, prob_after)
 
                     if bl_before is None or bl_after is None:
                         raise ValueError("baseline eval failed")
@@ -841,10 +870,20 @@ def run_spectrum_v2():
                     deg_pct = ((bl_after - bl_before) / max(abs(bl_before), 1e-9) * 100)
                     print(f"    [{bl_name}] deg={deg_pct:.1f}%", end="")
 
-                    best_static = max(
-                        (prob_after.evaluate(c) or -999.0)
-                        for c in baselines.values()
-                    )
+                    static_scores = [adapter._evaluate_code(c, prob_after)
+                                      for c in baselines.values()]
+                    static_scores = [s for s in static_scores if s is not None]
+                    # 诚实性修正（第二次，这次经过独立数学验证）：
+                    # 不管evaluate_v2内部对fairness用的是"avg-baseline"还是
+                    # 对tardiness/energy用的是"baseline-avg"这两种不同方向
+                    # 的原始fitness定义，经过_evaluate_code()的还原公式
+                    # baseline_makespan*(1-fitness)之后，统一都变成"数值
+                    # 越小=真实表现越好"——这跟_run_enhanced_evo_search内部
+                    # 扫描基线时固定用bms<best_fixed_ms（越小越好）的假设
+                    # 完全吻合。之前想按"目标语义"分开处理fairness用max、
+                    # tardiness/energy用min，是没有意识到还原公式本身已经
+                    # 统一了方向，属于多此一举且方向搞反。三个目标统一用min。
+                    best_static = min(static_scores) if static_scores else bl_after
 
                     adapted_code, adapted_ms, llm_calls = _run_enhanced_evo_search(
                         prob_after      = prob_after,
@@ -861,10 +900,12 @@ def run_spectrum_v2():
                         algo_name       = bl_name,
                     )
 
-                    beats   = bool(adapted_ms is not None
-                                   and adapted_ms > best_static)
+                    # 诚实性修正（第二次，理由同上：还原后统一越小越好，
+                    # 不需要也不应该按目标语义分开处理方向）
+                    beats = bool(adapted_ms is not None
+                                 and adapted_ms < best_static)
                     imp_pct = float(
-                        (adapted_ms - bl_after) / max(abs(bl_after), 1e-9) * 100
+                        (bl_after - adapted_ms) / max(abs(bl_after), 1e-9) * 100
                         if adapted_ms is not None else 0.0
                     )
                     err     = None
@@ -873,6 +914,7 @@ def run_spectrum_v2():
                 except Exception as e:
                     import traceback
                     beats, imp_pct, llm_calls = False, 0.0, 0
+                    adapted_ms = bl_after = bl_before = best_static = None
                     err = str(e)
                     print(f" → ERROR: {e}")
                     traceback.print_exc()
@@ -888,6 +930,14 @@ def run_spectrum_v2():
                     "beats_best":     bool(beats),
                     "improvement_pct": float(imp_pct),
                     "llm_calls":      int(llm_calls) if llm_calls else 0,
+                    # 这次补上原始数值，避免下次判断逻辑万一又有问题时，
+                    # 只能靠重新花钱跑实验才能修正——有了这些原始还原值，
+                    # 以后任何"谁赢了"的判断逻辑bug，都能直接从这份文件
+                    # 重新算一遍，不需要再消耗真实API调用
+                    "adapted_ms":     adapted_ms,
+                    "bl_before":      bl_before,
+                    "bl_after":       bl_after,
+                    "best_static":    best_static,
                     "error":          err,
                 }
                 results.append(record)
@@ -948,12 +998,40 @@ def _score_energy_speedscale(tasks, total_resources, priority_func, gamma=SPEEDS
 
 
 def make_prob_speedscale(scene_id, n_instances=N_INSTANCES, n_tasks=N_TASKS):
-    """创建使用speed-scaling能耗目标的GenomicScheduling实例"""
+    """创建使用speed-scaling能耗目标的GenomicScheduling实例。
+
+    诚实性修正记录（第二版，修正了第一版修复的错误诊断）：
+    第一版诊断认为"SPT/WSJF精确算出fitness=0"是归一化机制本身的bug，
+    于是删除了归一化、改为直接返回原始数值。但后续发现：laosa.py的
+    LLMAlgorithmAdapter._evaluate_code()内部有一个共享约定——它假设
+    prob.evaluate()返回的是归一化后的fitness，再用
+    `prob.baseline_makespan * (1 - fitness)`把它还原成真实makespan
+    数值。_run_enhanced_evo_search()内部扫描基线、评估候选，全部通过
+    这个共享的_evaluate_code()完成。删除归一化之后，_evaluate_code()
+    依然按老逻辑做"还原"，把一个本不该被还原的原始大数值，硬套进
+    还原公式里，产生了荒谬的负数(约-68倍原始值)。
+
+    真正的问题不在"要不要归一化"，在于：baseline_score取
+    list(BASELINES.values())[0]（字典里第一个基线，恰好是SPT）作为
+    唯一的归一化参照点，会导致"测试SPT自己"这一次的fitness恰好精确
+    为0——但通过_evaluate_code()正确还原后，这本该等于
+    baseline_makespan（一个真实、有效的正数），不是bug。真正暴露这个
+    问题的，只是我最初的诊断脚本绕过了_evaluate_code()这层还原逻辑，
+    直接调用了prob.evaluate()，看到了未还原的0.0，误判为"归一化本身
+    坏了"。
+
+    现在恢复归一化机制本身（保持跟_evaluate_code()的约定一致），
+    调用方（run_speedscale_experiment等）也相应改为统一通过
+    adapter._evaluate_code()计算bl_before/bl_after/best_static，
+    确保全程用同一套"还原后的真实数值"比较，不再出现两套不同尺度
+    混用的问题。
+    """
     from problems.genomic_scheduling.prob import GenomicScheduling
 
     prob = GenomicScheduling(scene_id, n_instances, n_tasks)
 
-    # 计算baseline分数（用默认SPT规则）
+    # 计算baseline分数（用默认SPT规则，跟脚本里其余_score_*系列函数
+    # 保持同样的既定约定，不引入新的、不兼容的设计）
     import types as _t
     bl_code = list(_prob_mod.BASELINES.values())[0]
     module = _t.ModuleType("hm_speedscale_bl")
@@ -982,7 +1060,9 @@ def make_prob_speedscale(scene_id, n_instances=N_INSTANCES, n_tasks=N_TASKS):
                     s = _score_energy_speedscale(inst["tasks"], inst["total_resources"], pf)
                     scores.append(s)
                 avg = float(np.mean(scores))
-                # 越小越好（makespan+energy），fitness方向：baseline-avg
+                # 能耗+makespan越小越好，归一化方向：baseline-avg，
+                # 跟脚本里_make_evaluate()对tardiness/energy的既定约定
+                # 保持一致，确保_evaluate_code()的还原公式适用
                 fitness = (baseline_score - avg) / max(abs(baseline_score), 1e-9)
                 return fitness
         except Exception:
@@ -990,20 +1070,34 @@ def make_prob_speedscale(scene_id, n_instances=N_INSTANCES, n_tasks=N_TASKS):
 
     import types as _t2
     prob.evaluate = _t2.MethodType(evaluate_speedscale, prob)
-    prob.baseline_makespan = baseline_score
+    prob.baseline_makespan = baseline_score  # 恢复：_evaluate_code()还原公式需要这个字段
     prob._objective_mode = "speedscale_energy"
     return prob
 
 
 def run_speedscale_experiment():
-    """实验A：speed-scaling能耗场景，控制组（无speed_tier算子描述）"""
+    """实验A：speed-scaling能耗场景，控制组（无speed_tier算子描述）。
+
+    诚实性修正记录（第二版）：bl_before/bl_after/best_static这几个
+    数值，改为统一通过adapter._evaluate_code()计算，而不是直接调用
+    prob.evaluate()——因为_run_enhanced_evo_search内部扫描基线、评估
+    候选，全部通过_evaluate_code()完成（这个函数会把evaluate()返回的
+    归一化fitness，用baseline_makespan还原成真实的makespan+能耗数值）。
+    如果这里的deg_pct/best_static用未经_evaluate_code()还原的原始
+    fitness值计算，会跟_run_enhanced_evo_search内部使用的、已经还原过
+    的真实数值处在两套完全不同的尺度上，产生荒谬的错位结果（比如之前
+    出现过的-68倍量级偏差）。现在全程统一用_evaluate_code()还原后的
+    真实数值，makespan+能耗越小越好。
+    """
     from run_poms_experiments import _run_enhanced_evo_search
+    from laosa import LLMAlgorithmAdapter
+    adapter = LLMAlgorithmAdapter(use_real_api=True)
     baselines = get_baselines()
     results = load_results(OUTPUT_FILE_SPEEDSCALE)
     done = {r["run_id"] for r in results}
 
     total = len(SEEDS) * len(baselines)
-    print(f"Speed-scaling能耗实验（控制组）：{total} trials\n")
+    print(f"Speed-scaling能耗实验（控制组，已修复归一化+尺度不一致bug）：{total} trials\n")
 
     for seed in SEEDS:
         np.random.seed(seed)
@@ -1015,15 +1109,17 @@ def run_speedscale_experiment():
                 prob_before = make_prob_speedscale("baseline", N_INSTANCES, N_TASKS)
                 prob_after  = make_prob_speedscale(SCENE_SPEEDSCALE_ID, N_INSTANCES, N_TASKS)
 
-                bl_before = prob_before.evaluate(bl_code)
-                bl_after  = prob_after.evaluate(bl_code)
+                bl_before = adapter._evaluate_code(bl_code, prob_before)
+                bl_after  = adapter._evaluate_code(bl_code, prob_after)
                 if bl_before is None or bl_after is None:
                     raise ValueError("baseline eval failed")
 
+                # 还原后的真实数值：makespan+能耗，越大越差
                 deg_pct = (bl_after - bl_before) / max(abs(bl_before), 1e-9) * 100
-                best_static = max(
-                    (prob_after.evaluate(c) or -999.0) for c in baselines.values()
-                )
+                # 越小越好，所以取min；先算一遍分数存起来，避免重复调用
+                static_scores = [adapter._evaluate_code(c, prob_after) for c in baselines.values()]
+                static_scores = [s for s in static_scores if s is not None]
+                best_static = min(static_scores) if static_scores else bl_after
 
                 adapted_code, adapted_ms, llm_calls = _run_enhanced_evo_search(
                     prob_after=prob_after, current_code=bl_code,
@@ -1036,9 +1132,10 @@ def run_speedscale_experiment():
                     },
                     algo_name=bl_name,
                 )
-                beats = bool(adapted_ms is not None and adapted_ms > best_static)
+                # 越小越好，所以beats是adapted_ms < best_static
+                beats = bool(adapted_ms is not None and adapted_ms < best_static)
                 imp_pct = float(
-                    (adapted_ms - bl_after) / max(abs(bl_after), 1e-9) * 100
+                    (bl_after - adapted_ms) / max(abs(bl_after), 1e-9) * 100
                     if adapted_ms is not None else 0.0
                 )
                 err = None
@@ -1053,12 +1150,15 @@ def run_speedscale_experiment():
             }
             results.append(record); done.add(run_id)
             save_results(results, OUTPUT_FILE_SPEEDSCALE)
-            print(f"  {'✓' if not err else '✗'} {run_id}: BB={beats}, imp={imp_pct:.1f}%")
+            print(f"  {'✓' if not err else '✗'} {run_id}: BB={beats}, imp={imp_pct:.1f}%, calls={llm_calls}")
 
     valid = [r for r in results if not r.get("error")]
     if valid:
         bb = sum(r["beats_best"] for r in valid) / len(valid) * 100
+        zero_call = sum(1 for r in valid if r["llm_calls"] == 0)
         print(f"\n控制组结果: BB%={bb:.1f}% (n={len(valid)})")
+        print(f"llm_calls=0的记录数: {zero_call}/{len(valid)} "
+              f"（修复前SPT/WSJF固定是0，这次应该显著减少或消失）")
 
 
 SPEEDTIER_VOCAB_EXT = (
@@ -1073,8 +1173,10 @@ SPEEDTIER_VOCAB_EXT = (
 
 
 def run_causal_speedscale():
-    """实验B：因果验证 -- 注入speed_tier算子后BB%是否回升"""
+    """实验B：因果验证 -- 注入speed_tier算子后BB%是否回升（已修复归一化+尺度不一致bug）"""
     from run_poms_experiments import _run_enhanced_evo_search
+    from laosa import LLMAlgorithmAdapter
+    adapter = LLMAlgorithmAdapter(use_real_api=True)
     baselines = get_baselines()
     results = load_results(CAUSAL_FILE_SPEEDSCALE)
     done = {r["run_id"] for r in results}
@@ -1084,7 +1186,7 @@ def run_causal_speedscale():
         {"name": "treatment", "inject": True},
     ]
     total = len(conditions) * len(SEEDS) * len(baselines)
-    print(f"Speed-scaling因果验证：{total} trials\n")
+    print(f"Speed-scaling因果验证（已修复归一化+尺度不一致bug）：{total} trials\n")
 
     for cond in conditions:
         print(f"── {cond['name']} ({'含speed_tier算子' if cond['inject'] else '无speed_tier算子'}) ──")
@@ -1101,15 +1203,15 @@ def run_causal_speedscale():
                     prob_before = make_prob_speedscale("baseline", N_INSTANCES, N_TASKS)
                     prob_after  = make_prob_speedscale(SCENE_SPEEDSCALE_ID, N_INSTANCES, N_TASKS)
 
-                    bl_before = prob_before.evaluate(bl_code)
-                    bl_after  = prob_after.evaluate(bl_code)
+                    bl_before = adapter._evaluate_code(bl_code, prob_before)
+                    bl_after  = adapter._evaluate_code(bl_code, prob_after)
                     if bl_before is None or bl_after is None:
                         raise ValueError("baseline eval failed")
 
                     deg_pct = (bl_after - bl_before) / max(abs(bl_before), 1e-9) * 100
-                    best_static = max(
-                        (prob_after.evaluate(c) or -999.0) for c in baselines.values()
-                    )
+                    static_scores = [adapter._evaluate_code(c, prob_after) for c in baselines.values()]
+                    static_scores = [s for s in static_scores if s is not None]
+                    best_static = min(static_scores) if static_scores else bl_after
 
                     adapted_code, adapted_ms, llm_calls = _run_enhanced_evo_search(
                         prob_after=prob_after, current_code=bl_code,
@@ -1121,9 +1223,9 @@ def run_causal_speedscale():
                         },
                         algo_name=bl_name,
                     )
-                    beats = bool(adapted_ms is not None and adapted_ms > best_static)
+                    beats = bool(adapted_ms is not None and adapted_ms < best_static)
                     imp_pct = float(
-                        (adapted_ms - bl_after) / max(abs(bl_after), 1e-9) * 100
+                        (bl_after - adapted_ms) / max(abs(bl_after), 1e-9) * 100
                         if adapted_ms is not None else 0.0
                     )
                     err = None
@@ -1139,7 +1241,7 @@ def run_causal_speedscale():
                 }
                 results.append(record); done.add(run_id)
                 save_results(results, CAUSAL_FILE_SPEEDSCALE)
-                print(f"  {'✓' if not err else '✗'} {run_id}: BB={beats}")
+                print(f"  {'✓' if not err else '✗'} {run_id}: BB={beats}, calls={llm_calls}")
 
     _analyze_causal_speedscale(results)
 
@@ -1159,7 +1261,7 @@ def _analyze_causal_speedscale(results=None):
     tb = [r["beats_best"] for r in treat]
     _, p = mannwhitneyu(tb, cb, alternative="greater")
 
-    print(f"\n=== Speed-scaling 因果验证结果 ===")
+    print(f"\n=== Speed-scaling 因果验证结果（已修复归一化bug）===")
     print(f"控制组 (无speed_tier算子): BB%={np.mean(cb)*100:.1f}%  n={len(cb)}")
     print(f"实验组 (有speed_tier算子): BB%={np.mean(tb)*100:.1f}%  n={len(tb)}")
     print(f"提升: +{(np.mean(tb)-np.mean(cb))*100:.1f} pp")

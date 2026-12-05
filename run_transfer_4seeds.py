@@ -52,17 +52,18 @@ RESULTS_DIR = "results"
 RAW_PATH    = os.path.join(RESULTS_DIR, "transfer_4seeds_raw.json")
 
 # ── 实验设计 ──────────────────────────────────────────────────────
-# 4 seeds：保留原始 pilot seed(=0/rep0) + 3 个新 seed
-SEEDS = [0, 1, 2, 3]
+# 8 seeds：保留原始 4 个 seed(0-3，已验证干净) + 新增 4 个(4-7) 用于提升统计功效
+SEEDS = [0, 1, 2, 3, 4, 5, 6, 7]
 
 # 迁移路径定义
 #   source_domain: 训练/记忆所用域
 #   target_domain: 评估所用域
 #   n_scenarios:   每次运行的场景数（与 full 实验保持一致）
 TRANSFER_PAIRS = [
-    # In-domain baselines（上界参照）
+    # In-domain baselines（上界参照，同时也是"无跨域提示"对照组）
     {"source": "cloud",         "target": "cloud",         "in_domain": True},
     {"source": "semiconductor", "target": "semiconductor",  "in_domain": True},
+    {"source": "delivery",      "target": "delivery",       "in_domain": True},
     # Cross-domain transfers
     {"source": "cloud",         "target": "semiconductor",  "in_domain": False},
     {"source": "cloud",         "target": "delivery",       "in_domain": False},
@@ -139,12 +140,12 @@ def run_one_transfer(pair, scene, algo, seed, n_instances=10, n_tasks=20):
         BL        = DOMAIN_BASELINES[target]
 
         # Phase 1: target 域基线
-        prob_before = ProbClass(scene["before"], n_instances, n_tasks)
+        prob_before = ProbClass(scene["before"], n_instances, n_tasks, seed=seed)
         fit_before  = prob_before.evaluate(BL[algo]) or 0.0
         baseline_ms = prob_before.baseline_makespan * (1 - fit_before)
 
         # Phase 2: target 域退化
-        prob_after = ProbClass(scene["after"], n_instances, n_tasks)
+        prob_after = ProbClass(scene["after"], n_instances, n_tasks, seed=seed)
         fit_after  = prob_after.evaluate(BL[algo]) or 0.0
         degraded_ms = prob_after.baseline_makespan * (1 - fit_after)
         degradation_pct = max(0.0, (degraded_ms / baseline_ms - 1) * 100) if baseline_ms > 0 else 0.0
@@ -164,13 +165,17 @@ def run_one_transfer(pair, scene, algo, seed, n_instances=10, n_tasks=20):
         init_code = source_BL.get(algo, BL[algo])  # 从 source 域借来的初始代码
 
         adapted_code, adapted_ms, llm_calls = _run_enhanced_evo_search(
-            prob_after      = prob_after,
-            current_code    = init_code,       # ← 关键：source域代码作为起点
-            degraded_ms     = degraded_ms,
-            baseline_ms     = baseline_ms,
-            degradation_pct = degradation_pct,
-            scene_change    = scene,
-            algo_name       = algo,
+            prob_after          = prob_after,
+            current_code        = init_code,       # ← 关键：source域代码作为起点
+            degraded_ms         = degraded_ms,
+            baseline_ms         = baseline_ms,
+            degradation_pct     = degradation_pct,
+            scene_change        = scene,
+            algo_name           = algo,
+            candidate_baselines = BL,   # ← 修复1：明确传入target域自己的基线字典
+            protect_source_hint = True,  # ← 修复2：起点必须坚持用source代码，
+                                          #   不允许被target自己的最优基线顶替，
+                                          #   这样source的影响才不会在第一步被抹除
         )
 
         adapted_ms      = _safe_float(adapted_ms)
@@ -209,6 +214,8 @@ def run_one_transfer(pair, scene, algo, seed, n_instances=10, n_tasks=20):
         }
 
     except Exception as e:
+        import traceback
+        print(f"    [DEBUG] {run_id} 完整traceback:\n{traceback.format_exc()}")
         return {
             "run_id": run_id,
             "source_domain": source, "target_domain": target,
