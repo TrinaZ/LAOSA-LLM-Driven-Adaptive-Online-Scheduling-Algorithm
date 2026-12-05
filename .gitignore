@@ -221,3 +221,25 @@ test_api.py
 .env
 *.env
 results/fab_matrix_seeds0to3.json
+
+# ---- LAOSA R3 additions ----
+# local backups and duplicated files
+*.bak_*
+* (1).*
+* (2).*
+
+# large local data extracts (keep only scripts that generate them)
+alibaba_trace_windows.csv
+alibaba_trace_windows.csv.gz
+azure_llm_windows.csv
+
+# large result directories (archived in GitHub Release v2.0-tase-r3)
+results/
+results_r1/
+results_r2/
+results_h10/
+_archive/
+regression_output/
+
+# local logs already covered above; explicit for safety
+*.log
