@@ -91,7 +91,13 @@ LLM引导的启发式进化不是普遍有效的，本项目形式化了两个�
 ## 如何运行
 
 （环境配置、API key设置等基础说明沿用原README；具体命令需要按当前脚本接口更新，建议在实际重新验证每条命令仍然可用后再写入本节，避免文档本身又和代码脱节。）
+## Result bundles
 
+完整重跑结果（R2/R3：WGS/Fab 主表、spectrum、causal、ablation、Taillard、MD2POS）以
+zip 形式归档在 GitHub Release
+[v2.0-tase-r3](https://github.com/TrinaZ/LAOSA-LLM-Driven-Adaptive-Online-Scheduling-Algorithm/releases/tag/v2.0-tase-r3)
+的 `results_r2_bundle.zip`（7.0 MB）。所有表格可由仓库内脚本重新生成，zip 仅用于
+审稿人免重跑直接核对数字。
 ## 论文章节与代码的对应关系
 
 | 论文章节 | 代码/数据位置 |
