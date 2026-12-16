@@ -1,0 +1,117 @@
+{
+  "real_1000g_chr22": {
+    "batch1_baselines": {
+      "FIFO": {
+        "makespan": 22490.0,
+        "mean_wait": 4050.5730337078653,
+        "sla_viol": 0.7612359550561798
+      },
+      "SPT": {
+        "makespan": 22028.0,
+        "mean_wait": 3764.502808988764,
+        "sla_viol": 0.6713483146067416
+      },
+      "MWKR": {
+        "makespan": 20937.0,
+        "mean_wait": 3657.497191011236,
+        "sla_viol": 0.7303370786516854
+      },
+      "HEFT_est": {
+        "makespan": 22621.0,
+        "mean_wait": 4490.435393258427,
+        "sla_viol": 0.7471910112359551
+      },
+      "WSJF": {
+        "makespan": 22028.0,
+        "mean_wait": 3764.502808988764,
+        "sla_viol": 0.6713483146067416
+      }
+    },
+    "batch2_baselines": {
+      "FIFO": {
+        "makespan": 19826.0,
+        "mean_wait": 2889.8396739130435,
+        "sla_viol": 0.7608695652173914
+      },
+      "SPT": {
+        "makespan": 19936.0,
+        "mean_wait": 2452.4402173913045,
+        "sla_viol": 0.6711956521739131
+      },
+      "MWKR": {
+        "makespan": 19365.0,
+        "mean_wait": 2823.7690217391305,
+        "sla_viol": 0.6684782608695652
+      },
+      "HEFT_est": {
+        "makespan": 19473.0,
+        "mean_wait": 3242.4565217391305,
+        "sla_viol": 0.6847826086956522
+      },
+      "WSJF": {
+        "makespan": 19936.0,
+        "mean_wait": 2452.4402173913045,
+        "sla_viol": 0.6711956521739131
+      }
+    },
+    "fallback_selected": "MWKR",
+    "ucb": 1.3705284983126773,
+    "gate_passed": false,
+    "batch2_ungov": {
+      "makespan": 19733.0,
+      "mean_wait": 3249.258152173913,
+      "sla_viol": 0.6875
+    },
+    "batch2_gov": {
+      "makespan": 19365.0,
+      "mean_wait": 2823.7690217391305,
+      "sla_viol": 0.6684782608695652
+    }
+  },
+  "md2pos_v11": {
+    "genomic_N200": {
+      "fallback": "MWKR",
+      "fb_mean_makespan": 5506.139632859919,
+      "ungov_mean_makespan": 5614.308618795563,
+      "gov_mean_makespan": 5506.139632859919,
+      "ucb": 1.8035445853171814,
+      "certified": false,
+      "violations": "0/60",
+      "mean_gain_pct": 0.0,
+      "wall_s": 1.6044268608093262
+    },
+    "genomic_N500": {
+      "fallback": "MWKR",
+      "fb_mean_makespan": 13173.122165554374,
+      "ungov_mean_makespan": 13464.472198567582,
+      "gov_mean_makespan": 13173.122165554374,
+      "ucb": 1.7958880395535597,
+      "certified": false,
+      "violations": "0/60",
+      "mean_gain_pct": 0.0,
+      "wall_s": 11.639264106750488
+    },
+    "video_N200": {
+      "fallback": "MWKR",
+      "fb_mean_makespan": 5288.926576897776,
+      "ungov_mean_makespan": 5349.609357682398,
+      "gov_mean_makespan": 5288.926576897776,
+      "ucb": 1.7911225548472909,
+      "certified": false,
+      "violations": "0/60",
+      "mean_gain_pct": 0.0,
+      "wall_s": 1.6507089138031006
+    },
+    "video_N500": {
+      "fallback": "MWKR",
+      "fb_mean_makespan": 12579.767335489816,
+      "ungov_mean_makespan": 12794.419984589584,
+      "gov_mean_makespan": 12579.767335489816,
+      "ucb": 1.7896314500632806,
+      "certified": false,
+      "violations": "0/60",
+      "mean_gain_pct": 0.0,
+      "wall_s": 12.376575946807861
+    }
+  }
+}
