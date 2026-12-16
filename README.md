@@ -3,7 +3,7 @@
 Official code, simulation environments, per-call LLM logs, pre-registration records, and deterministic reproduction scripts for the manuscript:
 
 > **When to Automate and When to Intervene: A Governed Hyper-Heuristic Framework for Adaptive Dispatching Rule Redesign with Certification-Conditional Fallback Guarantees**  
-> Tian Zheng and Jiayin Wang (*International Transactions in Operational Research*, Revision R3)
+> Tian Zheng and Jiayin Wang (*International Transactions in Operational Research*, Revision R1)
 
 ---
 
