@@ -1,117 +1,54 @@
-# LAOSA — LLM-Driven Adaptive Online Scheduling Algorithm
+# LAOSA: Governed Hyper-Heuristic Framework for Adaptive Dispatching Rule Redesign
 
-论文：*LAOSA: A Safety-Guaranteed Generative AI System for Adaptive Scheduling Across Industrial and Computational Domains*
-投稿期刊：IEEE Transactions on Automation Science and Engineering (T-ASE)
-状态：投稿准备中
+Official code, simulation environments, per-call LLM logs, pre-registration records, and deterministic reproduction scripts for the manuscript:
 
-> **本仓库此前的README描述的是项目早期投POMS期刊时的版本**（5场景设计、NAV门槛机制、Gurobi最优性gap实验）。当前版本已经过大幅重构，架构、实验设计和理论框架都与早期版本不同。本文档描述的是当前状态。
-
----
-
-## 目录
-
-- [核心思想](#核心思想)
-- [四子系统架构](#四子系统架构)
-- [部署边界理论](#部署边界理论)
-- [实验设计](#实验设计)
-- [每个文件的作用](#每个文件的作用)
-- [已知问题（如实披露）](#已知问题如实披露)
-- [如何运行](#如何运行)
-- [论文章节与代码的对应关系](#论文章节与代码的对应关系)
+> **When to Automate and When to Intervene: A Governed Hyper-Heuristic Framework for Adaptive Dispatching Rule Redesign with Certification-Conditional Fallback Guarantees**  
+> Tian Zheng and Jiayin Wang (*International Transactions in Operational Research*, Revision R3)
 
 ---
 
-## 核心思想
+## Repository Structure
 
-工业信息物理系统（ICPS）中的调度问题存在一个根本矛盾：物理层持续发生非平稳变化（任务分布漂移、机器故障、目标重定义），但现有方法要么无法响应变化（静态规则），要么响应太慢（深度强化学习需要数千次交互重新训练），要么响应快但没有安全保证、也不知道自己何时会失败（现有LLM引导的启发式进化方法）。
-
-LAOSA是一个四子系统闭环系统：**监测**变化发生、**诊断**变化类型、**生成**候选修复方案、**治理**部署安全性。核心贡献不是"用LLM生成调度规则"本身（这一点已有EoH、SeEvo等工作做过），而是两点：
-
-1. 一个**被证明、不是靠经验观察出来的**安全保证——无论LLM生成了什么，部署的规则性能都不会劣于已知最优的静态兜底方案超过$(1+\tau)$倍。
-2. 一套**测量协议**，用于在运行任何实验之前，判断生成式搜索对某个具体目标函数是否值得期待——而不是事后才发现某个目标"就是比较难"。
-
-## 四子系统架构
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      LAOSA 四子系统闭环                        │
-│                                                               │
-│   S1: 监测 (Monitor)          S2: 诊断 (Diagnose)             │
-│   CUSUM统计过程控制      →     瓶颈定位 + 变化类型分类           │
-│   O(log h)检测延迟              (distributional/structural/    │
-│         │                        semantic)                    │
-│         │                            │                        │
-│         │                            ▼                        │
-│   S4: 治理 (Govern)      ←    S3: 生成 (Generate)              │
-│   分级部署 + 兜底证明            LLM引导迭代搜索                │
-│   ρ ≤ (1+τ)ρ*                  (best-of-N, N=4)                │
-│   与S3输出质量无关                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-- **$S_1$（监测）**：基于CUSUM的连续统计过程控制，误报率校准至1%，检测延迟$\mathcal{O}(\log h)$。
-- **$S_2$（诊断）**：滑动窗口瓶颈定位，输出变化类型标签（分布型/结构型/语义型），这个标签直接决定$S_4$授予多少自主权。
-- **$S_3$（生成）**：在一份文档化的算子词表$\mathcal{V}$上做LLM引导的best-of-N迭代搜索，沙盒编译验证候选方案。
-- **$S_4$（治理）**：分级部署——分布型变化自动部署、结构型需要专家验证、语义型需要人工签字确认；若没有候选方案通过部署阈值，回退到已知最优静态规则，保证$\rho_{\mathrm{LAOSA}}\leq(1+\tau)\rho^*$，这个保证的证明**不依赖$S_3$输出的任何性质**。
-
-## 部署边界理论
-
-LLM引导的启发式进化不是普遍有效的，本项目形式化了两个决定其能否成功的边界：
-
-- **算子边界**：用经典调度理论中的pairwise-interchange论证，测量一个目标函数的局部偏好结构能否被给定算子词表表达。这不是拍脑袋判断，而是一个可计算的统计量（候选枚举 + Kendall's $\kappa$）。
-- **架构边界**：某些目标函数（如涉及Gini系数的公平性目标）的最优规则本质上无法分解为逐任务打分，这类目标函数无论词表多丰富、搜索预算多大，都存在一个恒定的性能差距。
-
-两个边界共同支撑了两项**部署前**（不用真的跑实验）就能做的检查：算子覆盖度检查、逐任务可表达性检查。
-
-## 实验设计
-
-| 实验 | 领域 | 规模 | 论文对应节 |
-|---|---|---|---|
-| 主表：系统级性能 | WGS（基因组测序流水线） | 30场景×4基线×8种子=960次试验 | 6.2-6.4节 |
-| 主表：跨域验证 | 半导体制造（可重入产线） | 30场景×3基线×8种子=720次试验 | 6.4-6.5节 |
-| 五目标spectrum | WGS | 覆盖makespan到能耗感知makespan五个目标 | 6.6节 |
-| 因果实验 | WGS | 能耗公式扣留的受控对照，80次试验 | 6.7节 |
-| 治理消融 | WGS | 分离$S_4$安全保证与$S_3$生成质量 | 6.9节 |
-| Cross-domain transfer | WGS/Fab/Cloud/Delivery | 6条路径，每条4个种子 | 6.10节（⚠️见下方已知问题） |
-
-## 每个文件的作用
-
-（此处沿用原README对核心文件的说明，`laosa.py`/`llm_adapter.py`/`algorithm_archive.py`的接口设计基本延续；场景定义、实验矩阵设计、结果字段结构已按上表更新为30场景×多层级设计，不再是早期的S1-S5五场景设计。详见仓库内各文件顶部docstring。）
-
-## 已知问题（如实披露）
-
-这个项目经历过一轮系统性的代码与数据审计，发现并修复了若干问题，也有一些问题仍未解决。如实列在这里，而不是等审稿人或复现者自己发现：
-
-- **已修复**：五目标spectrum实验中，Fairness/Energy两个目标的评分归一化存在单位不匹配和符号反转两个bug，曾导致真实的LLM搜索活动被错误地判定为"0次查询"。已定位、修复、重新运行。
-- **已修复**：WGS/Fab主表的统计显著性检验早期存在伪重复问题（把每个场景下多个起始基线条件当作独立观测），已改为按场景×种子聚类计算。
-- **未解决**：`transfer_4seeds_raw.json`中40%的记录带有`'description'`字段报错，根因尚未定位；受此影响，两条域内对照路径（Cloud→Cloud、Semiconductor→Semiconductor）目前没有任何有效试验数据。
-- **未解决（较严重）**：6条cross-domain transfer路径中有3条被发现存在伪重复——名义上的4个随机种子实际产生了完全相同的逐条结果，说明种子参数未能为这几条路径引入真正的独立随机性。相应的统计显著性结论已在论文中撤回，恢复这一结论需要先定位根因、验证种子独立性、重新运行实验。
-- **反向验证通过**：用同一套方法论（伪重复检测、静默空转搜索检测）反查了WGS/Fab两张主表，均未发现类似问题。
-
-## 如何运行
-
-（环境配置、API key设置等基础说明沿用原README；具体命令需要按当前脚本接口更新，建议在实际重新验证每条命令仍然可用后再写入本节，避免文档本身又和代码脱节。）
-## Result bundles
-
-完整重跑结果（R2/R3：WGS/Fab 主表、spectrum、causal、ablation、Taillard、MD2POS）以
-zip 形式归档在 GitHub Release
-[v2.0-tase-r3](https://github.com/TrinaZ/LAOSA-LLM-Driven-Adaptive-Online-Scheduling-Algorithm/releases/tag/v2.0-tase-r3)
-的 `results_r2_bundle.zip`（7.0 MB）。所有表格可由仓库内脚本重新生成，zip 仅用于
-审稿人免重跑直接核对数字。
-## 论文章节与代码的对应关系
-
-| 论文章节 | 代码/数据位置 |
-|---|---|
-| 第3节 问题建模与系统架构 | `laosa.py`（$S_1$-$S_4$核心类） |
-| 第4节 部署边界 | 理论章节，无直接对应代码，测量协议见`补充材料S2节` |
-| 第6.2-6.4节 主表结果 | `results/wgs_matrix_8seeds.json`、`results/fab_matrix_8seeds.json` |
-| 第6.5节 独立基准测试（Taillard） | 需确认对应脚本（这次审计未覆盖此部分） |
-| 第6.6节 五目标spectrum | `run_objective_spectrum.py` → `results/objective_spectrum_FIXED.json` |
-| 第6.7节 因果实验 | `run_causal_v2.py` → `results/causal_v2.json` |
-| 第6.8节 跨LLM鲁棒性 | `cross_llm_experiment.py`（⚠️当前仅有DeepSeek后端的完整数据） |
-| 第6.9节 治理消融 | 对应脚本需确认（这次审计未直接定位） |
-| 第6.10节 Cross-domain transfer | `run_transfer_4seeds.py` → `results/transfer_4seeds_raw.json`（⚠️见已知问题） |
+- `laosa.py` — Core LAOSA governance engine: two-sided CUSUM monitor ($S_1$), structured disruption diagnostic formatter ($S_2$), LLM-guided evolutionary rule synthesis ($S_3$), two-layer AST/CPU execution sandbox, paired empirical-Bernstein certification gate ($S_4$), cost–risk oversight triage, and rolling-window ($W=100$) rollback.
+- `run_wgs_r2.py` — Primary whole-genome-sequencing (WGS) pipeline simulator (`30` scenarios $\times$ `8` seeds $\times$ `4` incumbents = `960` trials; Table 5).
+- `run_fab_r2.py` — Re-entrant semiconductor wafer-fab simulator (`fab30`: `8` tool groups, `3` lithography passes, `30` scenarios = `720` trials).
+- `run_state_r2.py` — Runtime state-aware dispatching interface `priority(task, state)` across WGS (`960` trials) and Wafer Fab (`720` trials) (Table 13).
+- `closed_loop_sim.py` — Continuous non-stationary stream evaluation (`30` streams $\times T=2{,}000$ windows under $20\%$ $S_2$ diagnosis noise; Table 14, Fig. 6(a)).
+- `run_taillard_r2.py` — Classical Taillard job-shop benchmarks (`ta01`–`ta80`, `200` trials; Supplement S8.1).
+- `run_md2pos_alignment.py` — Out-of-sample governance alignment on real 1000 Genomes Project (Chr22) traces and $\mathrm{MD}^2\mathrm{POS}$ Benchmark v1.1 (`241` runs; Supplement S12).
+- `analyze_r2.py` & `run_r3_depth_exact.py` — Deterministic analysis scripts reproducing all tables, confidence intervals, CP-SAT optimality bounds, small-sample sensitivity ($n \in \{30, 50\}$), and adaptive budget replays $(5, 7, 8)$ directly from `results_r2/`.
+- `preregistration/` — Time-stamped pre-registration records for confirmatory replications (`confirm30`, `pro30`, `fab30`).
+- `results_r2/` — Archived raw per-call LLM trajectories (`*.jsonl`) and summary outputs (`*.json`).
 
 ---
 
-最后更新：本次README重写基于代码库审计对话整理，反映投稿T-ASE时的项目状态。
+## Quick Start & Offline Reproduction
+
+### 1. Environment Setup
+```bash
+pip install -r requirements.txt
+
+
+2. Reproduce All Manuscript Tables & Statistics (No API Key Required)
+
+All tables and statistical tests in the manuscript and Online Supplement can be reproduced deterministically from the archived logs in results_r2/:
+
+python analyze_r2.py
+python run_r3_depth_exact.py
+
+
+3. Run New Adaptation Episodes (Requires DeepSeek API Key)
+
+export DEEPSEEK_API_KEY="your_api_key_here"
+python run_wgs_r2.py --budget 8 --n_cert 2000 --tau 0.0
+python run_state_r2.py --domain fab --budget 8 --n_cert 2000
+python closed_loop_sim.py --streams 30 --horizon 2000 --noise 0.20
+
+
+Key Empirical Highlights
+
+Zero Held-Out Safety Violations: Paired empirical-Bernstein certification eliminates all unreviewed regressions (0/960 in static WGS, 0/960 in state-aware WGS, 0/720 in wafer fab, 0/960 in pre-registered replication, 0/200 in Taillard JSSP, and 0/241 in external 1000G/MD2POS traces).
+
+Constructive Budget Allocation (5, 7, 8): Cuts LLM calls by 16.6% (6.67 vs. 8.00) while retaining 99.0% of full-budget Beats-Best outcomes.
+
+Closed-Loop Economic Impact: Cuts irreversible mismatch losses by 74.0% and doubles net economic gain (1,931.1 vs. 966.0) relative to uniform human review under 20% diagnosis noise.
